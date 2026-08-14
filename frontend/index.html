@@ -243,6 +243,7 @@
   /* Informational, not a failure. Used for the offline-mode heads-up. */
   .status.note {
     display: none;
+    align-items: flex-start;   /* keep the icon beside line 1, not centred */
     gap: 10px;
     font-size: 0.88rem;
     font-weight: 400;
@@ -499,6 +500,7 @@
 
   var MAX_BYTES = 5 * 1024 * 1024;          // 5 MB, matches the backend cap
   var ALLOWED = ["image/jpeg", "image/png"];
+  var CAPTION_TARGET = 3;                   // cards to show
 
   /* Lambda's synchronous payload limit is 6 MB, and base64 inflates bytes by
    * ~33%. A 5 MB file would arrive as ~6.7 MB and be rejected before our code
@@ -519,7 +521,9 @@
     generateBtn: document.getElementById("generateBtn"),
     loadingBox: document.getElementById("loadingBox"),
     errorBox: document.getElementById("errorBox"),
+    noteBox: document.getElementById("noteBox"),
     resultsHead: document.getElementById("resultsHead"),
+    modeBadge: document.getElementById("modeBadge"),
     againBtn: document.getElementById("againBtn"),
     cards: document.getElementById("cards")
   };
@@ -1204,14 +1208,14 @@
     );
   }
 
-  // Flag an unconfigured deploy immediately rather than waiting for a click.
-  // Common when a GitHub Pages site ships before the API_ENDPOINT repository
-  // variable is set.
+  // No backend configured is a normal, working state now: the offline engine
+  // handles it. Say so as information rather than as an error, since nothing is
+  // actually broken.
   if (!isConfigured()) {
-    showError(
-      "Setup needed: no API endpoint configured. Set the API_ENDPOINT " +
-      "repository variable and re-run the deploy workflow, or edit config.js " +
-      "directly. You can still pick an image to check the UI."
+    showNote(
+      "<strong>Offline mode.</strong> Captions are picked in your browser from " +
+      "a bank matched to your image, so this works with no backend. " +
+      "Connect an Amazon Bedrock endpoint for AI-written ones."
     );
   }
 })();

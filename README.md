@@ -16,7 +16,33 @@ API Gateway  ──►  Lambda  ──►  Bedrock: amazon.nova-lite-v1:0
 
 The frontend is a static page, so it can live on **GitHub Pages** (free, HTTPS,
 deployed by GitHub Actions) or **S3** (the original brief). Both are documented;
-Pages is the easier of the two. The backend runs on AWS either way.
+Pages is the easier of the two.
+
+**It works before you touch AWS.** With no backend configured, the page falls
+back to an in-browser caption engine, so a fresh deploy is immediately usable.
+Wire up Bedrock when you want real AI captions. See
+[Two caption modes](#two-caption-modes).
+
+## Two caption modes
+
+| | Offline (default) | Live |
+|---|---|---|
+| Needs AWS | no | yes |
+| Where captions come from | your browser | Amazon Bedrock, Nova Lite |
+| How they are chosen | image analysed for brightness, saturation, detail and orientation, then matched against a tagged caption bank | a vision model actually looks at your image |
+| Badge in the UI | `🔌 OFFLINE` | `✨ NOVA LITE` |
+| Cost | nothing | fractions of a cent per image |
+
+Offline mode is **not** a language model. It reads a few cheap visual signals
+off a downscaled canvas and picks from 64 hand-written captions tagged by trait,
+so a dark photo gets different lines than a bright one and Retry keeps shuffling.
+The UI labels it plainly, because presenting template output as AI-generated
+would be dishonest.
+
+Live mode switches on by itself as soon as `apiEndpoint` in `config.js` is a real
+URL. No flag to flip. And if a live call fails, the error is shown along with a
+one-click **Use offline captions instead** link, so a misconfigured backend never
+leaves the page as a dead end.
 
 ## Contents
 
@@ -408,6 +434,9 @@ Repo → **Settings** → **Pages** → under **Source** choose **GitHub Actions
 Do not pick "Deploy from a branch" — the workflow uploads an artifact, which the
 branch-based option ignores.
 
+At this point the site is already live and usable in offline mode. The next step
+is only needed for real Bedrock captions.
+
 ### 2. Add the API endpoint as a repository variable
 
 Repo → **Settings** → **Secrets and variables** → **Actions** → **Variables**
@@ -487,7 +516,7 @@ Using a custom domain instead? `ALLOWED_ORIGIN` becomes `https://yourdomain.com`
 
 1. Writes `config.js` from the `API_ENDPOINT` variable, JSON-escaped so odd
    characters cannot break the file. Warns (not fails) if the variable is unset,
-   so the site still deploys and shows setup instructions.
+   so the site still deploys and runs in offline mode.
 2. Rejects a non-HTTPS endpoint before publishing.
 3. Drops `config.example.js`, which is documentation rather than site content.
 4. Touches `.nojekyll`.
@@ -782,11 +811,11 @@ be `*`.
 
 ### GitHub Pages specifics
 
-**"Setup needed: no API endpoint configured."** The `API_ENDPOINT` repository
-variable is unset or empty, so the workflow left the placeholder `config.js` in
-place. Set it under Settings → Secrets and variables → Actions → **Variables**
-(not Secrets), then re-run the workflow. Variables are not picked up by an
-already-completed run.
+**Site shows "Offline mode" and captions feel generic.** Working as intended:
+the `API_ENDPOINT` repository variable is unset, so the in-browser engine is
+running. To switch to real Bedrock captions, set the variable under Settings →
+Secrets and variables → Actions → **Variables** (not Secrets), then re-run the
+deploy workflow. Variables are not picked up by an already-completed run.
 
 **Pages deploy fails with "Resource not accessible by integration" or the
 `github-pages` environment is missing.** Settings → Pages → Source is still
