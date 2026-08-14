@@ -1,0 +1,6 @@
+# This file disables Jekyll processing on GitHub Pages.
+#
+# Artifact-based deploys (actions/upload-pages-artifact) already serve files
+# as-is, so this is belt-and-braces. It matters if the repo is ever switched to
+# branch-based publishing, where Jekyll would otherwise skip files and folders
+# whose names begin with an underscore.

@@ -1,0 +1,856 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Meme Caption Generator</title>
+<meta name="description" content="Upload a picture, get three AI-generated meme captions." />
+
+<!-- Inline emoji favicon. Avoids a 404 for /favicon.ico without shipping a
+     binary asset, and works identically on GitHub Pages and S3. -->
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%8D%B3%3C/text%3E%3C/svg%3E" />
+
+<!--
+  Optional: config.js sets window.APP_CONFIG.apiEndpoint.
+  If it is missing, the API_ENDPOINT fallback constant further down is used.
+  Loaded before the app script so the value is available at startup.
+-->
+<script src="config.js" onerror="window.__configMissing = true"></script>
+
+<style>
+  :root {
+    --bg: #1a1033;
+    --bg-2: #2d1b5e;
+    --card: #ffffff;
+    --ink: #1a1033;
+    --ink-soft: #5c5478;
+    --pink: #ff2e93;
+    --yellow: #ffd60a;
+    --cyan: #05d9e8;
+    --radius: 18px;
+    --shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
+    --focus: 3px solid var(--yellow);
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body { margin: 0; padding: 0; }
+
+  body {
+    min-height: 100vh;
+    font-family: "Trebuchet MS", "Segoe UI", system-ui, -apple-system, sans-serif;
+    color: #fff;
+    background:
+      radial-gradient(circle at 12% 18%, rgba(255, 46, 147, 0.45), transparent 42%),
+      radial-gradient(circle at 88% 12%, rgba(5, 217, 232, 0.40), transparent 45%),
+      radial-gradient(circle at 50% 95%, rgba(255, 214, 10, 0.28), transparent 50%),
+      linear-gradient(160deg, var(--bg) 0%, var(--bg-2) 100%);
+    background-attachment: fixed;
+    padding: 24px 16px 64px;
+  }
+
+  .wrap { width: 100%; max-width: 680px; margin: 0 auto; }
+
+  /* ---------- header ---------- */
+  header { text-align: center; margin-bottom: 28px; }
+
+  h1 {
+    margin: 0 0 8px;
+    font-size: clamp(1.9rem, 7vw, 3rem);
+    line-height: 1.05;
+    letter-spacing: -0.5px;
+    text-transform: uppercase;
+    text-shadow: 3px 3px 0 var(--pink), 6px 6px 0 rgba(0, 0, 0, 0.22);
+  }
+
+  h1 .pop { color: var(--yellow); }
+
+  .tagline {
+    margin: 0;
+    font-size: 1rem;
+    color: rgba(255, 255, 255, 0.82);
+  }
+
+  /* ---------- drop zone ---------- */
+  .drop {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 220px;
+    padding: 28px 20px;
+    text-align: center;
+    cursor: pointer;
+    color: #fff;
+    background: rgba(255, 255, 255, 0.07);
+    border: 3px dashed rgba(255, 255, 255, 0.42);
+    border-radius: var(--radius);
+    transition: transform 0.15s ease, border-color 0.15s ease,
+                background 0.15s ease;
+  }
+
+  .drop:hover,
+  .drop:focus-visible {
+    border-color: var(--yellow);
+    background: rgba(255, 255, 255, 0.12);
+    transform: translateY(-2px);
+  }
+
+  .drop:focus-visible { outline: var(--focus); outline-offset: 3px; }
+
+  .drop.dragging {
+    border-color: var(--cyan);
+    background: rgba(5, 217, 232, 0.18);
+    transform: scale(1.015);
+  }
+
+  .drop.has-image {
+    min-height: 0;
+    padding: 14px;
+    border-style: solid;
+    cursor: default;
+  }
+
+  .drop-emoji { font-size: 2.6rem; line-height: 1; }
+
+  .drop-title { margin: 0; font-size: 1.12rem; font-weight: 700; }
+
+  .drop-hint {
+    margin: 0;
+    font-size: 0.85rem;
+    color: rgba(255, 255, 255, 0.68);
+  }
+
+  /* Visually hidden but reachable by screen readers and clickable via label. */
+  .sr-only {
+    position: absolute;
+    width: 1px; height: 1px;
+    padding: 0; margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  /* ---------- preview ---------- */
+  #previewBox { display: none; width: 100%; }
+  #previewBox.show { display: block; }
+
+  #preview {
+    display: block;
+    width: 100%;
+    max-height: 380px;
+    object-fit: contain;
+    border-radius: 12px;
+    background: rgba(0, 0, 0, 0.28);
+  }
+
+  .file-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 10px;
+    font-size: 0.82rem;
+    color: rgba(255, 255, 255, 0.75);
+  }
+
+  .file-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* ---------- buttons ---------- */
+  .btn {
+    font-family: inherit;
+    font-weight: 700;
+    cursor: pointer;
+    border: 0;
+    border-radius: 999px;
+    transition: transform 0.12s ease, box-shadow 0.12s ease, opacity 0.12s ease;
+  }
+
+  .btn:focus-visible { outline: var(--focus); outline-offset: 3px; }
+
+  .btn-primary {
+    display: block;
+    width: 100%;
+    margin-top: 18px;
+    padding: 17px 24px;
+    font-size: 1.14rem;
+    text-transform: uppercase;
+    letter-spacing: 0.6px;
+    color: var(--ink);
+    background: linear-gradient(95deg, var(--yellow), #ffb700);
+    box-shadow: 0 6px 0 #c98a00, var(--shadow);
+  }
+
+  .btn-primary:hover:not(:disabled) { transform: translateY(-2px); }
+  .btn-primary:active:not(:disabled) {
+    transform: translateY(3px);
+    box-shadow: 0 3px 0 #c98a00;
+  }
+
+  .btn-primary:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
+    background: linear-gradient(95deg, #b9b3c9, #9a94ab);
+    box-shadow: 0 6px 0 #6f6a80;
+  }
+
+  .btn-ghost {
+    padding: 7px 15px;
+    font-size: 0.8rem;
+    color: #fff;
+    background: rgba(255, 255, 255, 0.16);
+    border: 1px solid rgba(255, 255, 255, 0.34);
+    flex: 0 0 auto;
+  }
+
+  .btn-ghost:hover { background: rgba(255, 255, 255, 0.28); }
+
+  /* ---------- status / loading ---------- */
+  .status {
+    display: none;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    margin-top: 20px;
+    padding: 16px 18px;
+    font-size: 1.04rem;
+    font-weight: 700;
+    text-align: center;
+    border-radius: 14px;
+  }
+
+  .status.show { display: flex; }
+
+  .status.loading {
+    color: var(--ink);
+    background: linear-gradient(95deg, var(--cyan), #6ef3ff);
+  }
+
+  .status.error {
+    color: #fff;
+    background: linear-gradient(95deg, #ff2e5f, #ff6b3d);
+    text-align: left;
+  }
+
+  .spinner {
+    flex: 0 0 auto;
+    width: 22px; height: 22px;
+    border: 3px solid rgba(26, 16, 51, 0.28);
+    border-top-color: var(--ink);
+    border-radius: 50%;
+    animation: spin 0.7s linear infinite;
+  }
+
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* ---------- results ---------- */
+  #results { margin-top: 30px; }
+
+  .results-head {
+    display: none;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 14px;
+  }
+
+  .results-head.show { display: flex; }
+
+  .results-head h2 {
+    margin: 0;
+    font-size: 1.28rem;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+  }
+
+  .card {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    margin-bottom: 13px;
+    padding: 17px 18px;
+    color: var(--ink);
+    background: var(--card);
+    border-radius: 15px;
+    border-left: 7px solid var(--pink);
+    box-shadow: var(--shadow);
+    animation: rise 0.34s ease both;
+  }
+
+  .card:nth-child(2) { border-left-color: var(--cyan); animation-delay: 0.08s; }
+  .card:nth-child(3) { border-left-color: var(--yellow); animation-delay: 0.16s; }
+
+  @keyframes rise {
+    from { opacity: 0; transform: translateY(14px); }
+    to   { opacity: 1; transform: none; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .card { animation: none; }
+    .spinner { animation-duration: 2s; }
+    .btn, .drop { transition: none; }
+  }
+
+  .card-num {
+    flex: 0 0 auto;
+    display: grid;
+    place-items: center;
+    width: 30px; height: 30px;
+    font-size: 0.9rem;
+    font-weight: 700;
+    color: #fff;
+    background: var(--ink);
+    border-radius: 50%;
+  }
+
+  .card-text {
+    flex: 1 1 auto;
+    font-size: 1.04rem;
+    line-height: 1.42;
+    word-break: break-word;
+  }
+
+  .btn-copy {
+    flex: 0 0 auto;
+    padding: 9px 16px;
+    font-size: 0.8rem;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+    color: #fff;
+    background: var(--ink);
+  }
+
+  .btn-copy:hover { transform: translateY(-1px); }
+  .btn-copy.done { background: #12a150; }
+
+  footer {
+    margin-top: 40px;
+    font-size: 0.78rem;
+    text-align: center;
+    color: rgba(255, 255, 255, 0.5);
+  }
+
+  /* ---------- mobile ---------- */
+  @media (max-width: 520px) {
+    body { padding: 16px 12px 48px; }
+
+    .card {
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 15px;
+    }
+
+    .card-text { flex: 1 1 calc(100% - 44px); font-size: 1rem; }
+    .btn-copy { width: 100%; padding: 11px; }
+    .btn-primary { padding: 15px 18px; font-size: 1.05rem; }
+    #preview { max-height: 260px; }
+  }
+</style>
+</head>
+
+<body>
+<div class="wrap">
+
+  <header>
+    <h1>Meme Caption <span class="pop">Generator</span></h1>
+    <p class="tagline">Drop a pic. Get three captions. Ship the meme. 🔥</p>
+  </header>
+
+  <main>
+    <!-- Upload / preview ------------------------------------------------ -->
+    <label class="drop" id="dropZone" for="fileInput">
+      <input
+        class="sr-only"
+        type="file"
+        id="fileInput"
+        accept="image/jpeg,image/png,.jpg,.jpeg,.png"
+      />
+
+      <div id="promptBox">
+        <div class="drop-emoji" aria-hidden="true">🖼️</div>
+        <p class="drop-title">Drop an image here, or tap to pick one</p>
+        <p class="drop-hint">JPG or PNG &middot; up to 5&nbsp;MB</p>
+      </div>
+
+      <div id="previewBox">
+        <img id="preview" alt="Your selected image, ready for captioning" />
+        <div class="file-row">
+          <span class="file-name" id="fileName"></span>
+          <button type="button" class="btn btn-ghost" id="clearBtn">Change</button>
+        </div>
+      </div>
+    </label>
+
+    <button type="button" class="btn btn-primary" id="generateBtn" disabled>
+      Generate Captions
+    </button>
+
+    <!-- Status ---------------------------------------------------------- -->
+    <div class="status loading" id="loadingBox" role="status" aria-live="polite">
+      <span class="spinner" aria-hidden="true"></span>
+      <span>Cooking up some jokes... 🍳</span>
+    </div>
+
+    <div class="status error" id="errorBox" role="alert"></div>
+
+    <!-- Results --------------------------------------------------------- -->
+    <section id="results" aria-labelledby="resultsTitle">
+      <div class="results-head" id="resultsHead">
+        <h2 id="resultsTitle">Pick your favourite&nbsp;👇</h2>
+        <button type="button" class="btn btn-ghost" id="againBtn">Retry 🎲</button>
+      </div>
+      <div id="cards"></div>
+    </section>
+  </main>
+
+  <footer>Powered by Amazon Bedrock &middot; Nova Lite</footer>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  /* ------------------------------------------------------------------
+   * Config
+   *
+   * Preferred: set apiEndpoint in config.js (see config.example.js).
+   * Fallback: paste your API Gateway invoke URL directly below.
+   * ------------------------------------------------------------------ */
+  var API_ENDPOINT_FALLBACK = "REPLACE_WITH_YOUR_API_GATEWAY_URL";
+
+  var CONFIG = window.APP_CONFIG || {};
+  var API_ENDPOINT = (CONFIG.apiEndpoint || API_ENDPOINT_FALLBACK || "").trim();
+
+  /* True only when API_ENDPOINT looks like a real URL. Catches every
+   * placeholder shipped in this repo (REPLACE_WITH_..., REPLACE_ME) so an
+   * unconfigured deploy shows setup instructions instead of a vague network
+   * error from a request to a hostname that does not resolve. */
+  function isConfigured() {
+    if (!API_ENDPOINT) return false;
+    if (/replace/i.test(API_ENDPOINT)) return false;
+    return /^https?:\/\//i.test(API_ENDPOINT);
+  }
+
+  var MAX_BYTES = 5 * 1024 * 1024;          // 5 MB, matches the backend cap
+  var ALLOWED = ["image/jpeg", "image/png"];
+
+  /* Lambda's synchronous payload limit is 6 MB, and base64 inflates bytes by
+   * ~33%. A 5 MB file would arrive as ~6.7 MB and be rejected before our code
+   * ever runs. So anything above SHRINK_ABOVE gets downscaled in-browser first.
+   * Nova Lite gains nothing from huge images anyway. */
+  var SHRINK_ABOVE = 1024 * 1024;           // 1 MB
+  var MAX_EDGE = 1568;                      // px on the longest side
+  var JPEG_QUALITY = 0.85;
+
+  var el = {
+    drop: document.getElementById("dropZone"),
+    input: document.getElementById("fileInput"),
+    promptBox: document.getElementById("promptBox"),
+    previewBox: document.getElementById("previewBox"),
+    preview: document.getElementById("preview"),
+    fileName: document.getElementById("fileName"),
+    clearBtn: document.getElementById("clearBtn"),
+    generateBtn: document.getElementById("generateBtn"),
+    loadingBox: document.getElementById("loadingBox"),
+    errorBox: document.getElementById("errorBox"),
+    resultsHead: document.getElementById("resultsHead"),
+    againBtn: document.getElementById("againBtn"),
+    cards: document.getElementById("cards")
+  };
+
+  var selectedFile = null;
+  var previewUrl = null;
+  var busy = false;
+
+  /* ------------------------------------------------------------------
+   * Small helpers
+   * ------------------------------------------------------------------ */
+
+  function show(node, on) { node.classList.toggle("show", !!on); }
+
+  function showError(msg) {
+    el.errorBox.textContent = msg;
+    show(el.errorBox, true);
+  }
+
+  function clearError() {
+    el.errorBox.textContent = "";
+    show(el.errorBox, false);
+  }
+
+  function prettySize(bytes) {
+    if (bytes < 1024) return bytes + " B";
+    if (bytes < 1024 * 1024) return Math.round(bytes / 1024) + " KB";
+    return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+  }
+
+  function setBusy(on) {
+    busy = on;
+    show(el.loadingBox, on);
+    el.generateBtn.disabled = on || !selectedFile;
+    el.generateBtn.textContent = on ? "Cooking..." : "Generate Captions";
+    el.againBtn.disabled = on;
+  }
+
+  /* ------------------------------------------------------------------
+   * File selection
+   * ------------------------------------------------------------------ */
+
+  function acceptFile(file) {
+    clearError();
+
+    if (!file) return;
+
+    // Some browsers report an empty type for odd sources; fall back to extension.
+    var type = (file.type || "").toLowerCase();
+    var byExt = /\.(jpe?g|png)$/i.test(file.name || "");
+    if (ALLOWED.indexOf(type) === -1 && !byExt) {
+      showError("That file type is not supported. Please use a JPG or PNG.");
+      return;
+    }
+
+    if (file.size > MAX_BYTES) {
+      showError(
+        "That image is " + prettySize(file.size) +
+        ". Please pick something under 5 MB."
+      );
+      return;
+    }
+
+    if (file.size === 0) {
+      showError("That file looks empty. Try another image.");
+      return;
+    }
+
+    selectedFile = file;
+    resetResults();
+
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    previewUrl = URL.createObjectURL(file);
+
+    el.preview.src = previewUrl;
+    el.fileName.textContent = (file.name || "image") + " · " + prettySize(file.size);
+
+    el.promptBox.style.display = "none";
+    show(el.previewBox, true);
+    el.drop.classList.add("has-image");
+    el.generateBtn.disabled = false;
+  }
+
+  function clearFile() {
+    selectedFile = null;
+    if (previewUrl) {
+      URL.revokeObjectURL(previewUrl);
+      previewUrl = null;
+    }
+    el.input.value = "";
+    el.preview.removeAttribute("src");
+    el.promptBox.style.display = "";
+    show(el.previewBox, false);
+    el.drop.classList.remove("has-image");
+    el.generateBtn.disabled = true;
+    resetResults();
+    clearError();
+  }
+
+  function resetResults() {
+    el.cards.innerHTML = "";
+    show(el.resultsHead, false);
+  }
+
+  el.input.addEventListener("change", function (e) {
+    if (e.target.files && e.target.files.length) acceptFile(e.target.files[0]);
+  });
+
+  el.clearBtn.addEventListener("click", function (e) {
+    // Stop the click from bubbling to the <label>, which would reopen the picker.
+    e.preventDefault();
+    e.stopPropagation();
+    clearFile();
+    el.drop.focus();
+  });
+
+  // Once an image is chosen, clicking the preview should not reopen the picker.
+  el.drop.addEventListener("click", function (e) {
+    if (selectedFile && e.target !== el.input) e.preventDefault();
+  });
+
+  /* ---- drag and drop ---- */
+  ["dragenter", "dragover"].forEach(function (evt) {
+    el.drop.addEventListener(evt, function (e) {
+      e.preventDefault();
+      el.drop.classList.add("dragging");
+    });
+  });
+
+  ["dragleave", "dragend", "drop"].forEach(function (evt) {
+    el.drop.addEventListener(evt, function () {
+      el.drop.classList.remove("dragging");
+    });
+  });
+
+  el.drop.addEventListener("drop", function (e) {
+    e.preventDefault();
+    var dt = e.dataTransfer;
+    if (dt && dt.files && dt.files.length) acceptFile(dt.files[0]);
+  });
+
+  // Stop the whole page from hijacking stray drops.
+  ["dragover", "drop"].forEach(function (evt) {
+    window.addEventListener(evt, function (e) {
+      if (!el.drop.contains(e.target)) e.preventDefault();
+    });
+  });
+
+  /* ------------------------------------------------------------------
+   * Encoding: read as base64, downscaling large images first
+   * ------------------------------------------------------------------ */
+
+  function readAsDataUrl(blob) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function () { resolve(reader.result); };
+      reader.onerror = function () { reject(new Error("Could not read that file.")); };
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  function stripPrefix(dataUrl) {
+    var i = String(dataUrl).indexOf("base64,");
+    return i === -1 ? String(dataUrl) : String(dataUrl).slice(i + 7);
+  }
+
+  function downscale(file) {
+    return new Promise(function (resolve) {
+      var url = URL.createObjectURL(file);
+      var img = new Image();
+
+      img.onload = function () {
+        try {
+          var scale = Math.min(1, MAX_EDGE / Math.max(img.width, img.height));
+          var w = Math.max(1, Math.round(img.width * scale));
+          var h = Math.max(1, Math.round(img.height * scale));
+
+          var canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+
+          var ctx = canvas.getContext("2d");
+          // PNGs may be transparent; JPEG has no alpha, so paint white behind
+          // it instead of letting transparency turn black.
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+
+          var out = canvas.toDataURL("image/jpeg", JPEG_QUALITY);
+          URL.revokeObjectURL(url);
+          resolve(stripPrefix(out));
+        } catch (err) {
+          URL.revokeObjectURL(url);
+          resolve(null);   // fall back to the original bytes
+        }
+      };
+
+      img.onerror = function () {
+        URL.revokeObjectURL(url);
+        resolve(null);
+      };
+
+      img.src = url;
+    });
+  }
+
+  async function encode(file) {
+    if (file.size > SHRINK_ABOVE) {
+      var shrunk = await downscale(file);
+      if (shrunk) return shrunk;
+    }
+    return stripPrefix(await readAsDataUrl(file));
+  }
+
+  /* ------------------------------------------------------------------
+   * Caption cards
+   * ------------------------------------------------------------------ */
+
+  function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      return navigator.clipboard.writeText(text);
+    }
+    // GitHub Pages is HTTPS, so the branch above is what normally runs. But S3
+    // website endpoints are HTTP only, and the async clipboard API does not
+    // exist outside a secure context. Fall back to a hidden textarea.
+    return new Promise(function (resolve, reject) {
+      var ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.top = "-1000px";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      ta.setSelectionRange(0, text.length);
+      var ok = false;
+      try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+      document.body.removeChild(ta);
+      ok ? resolve() : reject(new Error("copy failed"));
+    });
+  }
+
+  function makeCard(text, index) {
+    var card = document.createElement("article");
+    card.className = "card";
+
+    var num = document.createElement("span");
+    num.className = "card-num";
+    num.setAttribute("aria-hidden", "true");
+    num.textContent = String(index + 1);
+
+    var body = document.createElement("p");
+    body.className = "card-text";
+    body.textContent = text;          // textContent, so model output can't inject HTML
+
+    var copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "btn btn-copy";
+    copy.textContent = "Copy";
+    copy.setAttribute("aria-label", "Copy caption " + (index + 1));
+
+    copy.addEventListener("click", function () {
+      copyText(text).then(function () {
+        copy.textContent = "Copied ✓";
+        copy.classList.add("done");
+        setTimeout(function () {
+          copy.textContent = "Copy";
+          copy.classList.remove("done");
+        }, 1600);
+      }).catch(function () {
+        copy.textContent = "Select it";
+        setTimeout(function () { copy.textContent = "Copy"; }, 1600);
+      });
+    });
+
+    card.appendChild(num);
+    card.appendChild(body);
+    card.appendChild(copy);
+    return card;
+  }
+
+  function render(captions) {
+    el.cards.innerHTML = "";
+    captions.forEach(function (text, i) {
+      el.cards.appendChild(makeCard(text, i));
+    });
+    show(el.resultsHead, true);
+  }
+
+  /* ------------------------------------------------------------------
+   * API call
+   * ------------------------------------------------------------------ */
+
+  async function generate() {
+    if (busy || !selectedFile) return;
+
+    if (!isConfigured()) {
+      showError(
+        "No API endpoint configured yet. Set apiEndpoint in config.js, or edit " +
+        "API_ENDPOINT_FALLBACK inside index.html."
+      );
+      return;
+    }
+
+    // An HTTPS page cannot call an HTTP endpoint: the browser blocks it as
+    // mixed content and fetch fails with no useful detail. Say so plainly.
+    if (location.protocol === "https:" && /^http:\/\//i.test(API_ENDPOINT)) {
+      showError(
+        "This page is served over HTTPS but the API endpoint uses HTTP, so the " +
+        "browser will block the request. Use the https:// form of your API " +
+        "Gateway URL."
+      );
+      return;
+    }
+
+    clearError();
+    resetResults();
+    setBusy(true);
+
+    // Give up rather than spinning forever if the network stalls.
+    var controller = new AbortController();
+    var timer = setTimeout(function () { controller.abort(); }, 45000);
+
+    try {
+      var base64 = await encode(selectedFile);
+
+      var res = await fetch(API_ENDPOINT, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ image: base64 }),
+        signal: controller.signal
+      });
+
+      var raw = await res.text();
+      var data = {};
+      try { data = raw ? JSON.parse(raw) : {}; } catch (e) { data = {}; }
+
+      if (!res.ok) {
+        throw new Error(
+          data.message || data.error ||
+          ("Request failed with status " + res.status + ".")
+        );
+      }
+
+      if (!data.captions || !data.captions.length) {
+        throw new Error("No captions came back. Give it another shot.");
+      }
+
+      render(data.captions);
+    } catch (err) {
+      if (err && err.name === "AbortError") {
+        showError("That took too long. Check your connection and try again.");
+      } else if (err instanceof TypeError) {
+        // fetch throws TypeError on network/CORS failure, with no useful detail.
+        showError(
+          "Could not reach the API. Check the endpoint URL and that CORS is " +
+          "enabled on API Gateway."
+        );
+      } else {
+        showError(err && err.message ? err.message : "Something went wrong.");
+      }
+    } finally {
+      clearTimeout(timer);
+      setBusy(false);
+    }
+  }
+
+  el.generateBtn.addEventListener("click", generate);
+  el.againBtn.addEventListener("click", generate);
+
+  // Surface a missing config.js only as a console hint; the inline fallback
+  // constant may well be filled in, so this is not necessarily a problem.
+  if (window.__configMissing) {
+    console.info(
+      "config.js not found. Using the API_ENDPOINT_FALLBACK value in index.html."
+    );
+  }
+
+  // Flag an unconfigured deploy immediately rather than waiting for a click.
+  // Common when a GitHub Pages site ships before the API_ENDPOINT repository
+  // variable is set.
+  if (!isConfigured()) {
+    showError(
+      "Setup needed: no API endpoint configured. Set the API_ENDPOINT " +
+      "repository variable and re-run the deploy workflow, or edit config.js " +
+      "directly. You can still pick an image to check the UI."
+    );
+  }
+})();
+</script>
+</body>
+</html>

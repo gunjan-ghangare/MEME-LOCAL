@@ -1,0 +1,208 @@
+name: Deploy backend to Lambda
+
+# Ships backend/lambda_function.py to an EXISTING Lambda function.
+#
+# Create the function once by hand (README Steps 2-4), then let this workflow
+# handle updates. It authenticates with OIDC, so no long-lived AWS access keys
+# are stored in GitHub.
+#
+# One-time setup (see README "Deploy the backend from GitHub Actions"):
+#   1. Create the GitHub OIDC identity provider in IAM
+#   2. Create a deploy role trusting THIS repository only, using
+#      backend/github-oidc-trust-policy.json
+#   3. Add these repository variables (Settings > Secrets and variables >
+#      Actions > Variables):
+#        AWS_DEPLOY_ROLE_ARN   arn:aws:iam::<account>:role/meme-caption-deploy
+#        AWS_REGION            us-east-1
+#        LAMBDA_NAME           meme-caption-generator
+#
+# Role ARNs are not secrets (they are useless without the trust relationship),
+# so variables are appropriate here. Use a secret instead if you prefer.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "backend/lambda_function.py"
+      - ".github/workflows/deploy-backend.yml"
+  workflow_dispatch:
+    inputs:
+      allowed_origin:
+        description: "Optional: update the Lambda's ALLOWED_ORIGIN (e.g. https://owner.github.io)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  id-token: write # required for OIDC
+
+concurrency:
+  group: deploy-backend
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Test before deploy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r backend/requirements-dev.txt
+      - run: python -m pytest backend/ -q
+
+  deploy:
+    name: Update function code
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check required variables are present
+        env:
+          ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          LAMBDA_NAME: ${{ vars.LAMBDA_NAME }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for name in ROLE_ARN AWS_REGION LAMBDA_NAME; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error title=Missing configuration::Repository variable $name is not set."
+              missing=1
+            fi
+          done
+          [ "$missing" -eq 0 ] || exit 1
+          echo "Configuration present."
+
+      - name: Package function
+        run: |
+          set -euo pipefail
+          cd backend
+          # Only the handler. boto3 comes from the Lambda runtime, and the tests
+          # must not ship to production.
+          zip -q function.zip lambda_function.py
+          unzip -l function.zip
+
+      - name: Assume AWS role via OIDC
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: gha-meme-caption-deploy
+
+      - name: Update function code
+        env:
+          LAMBDA_NAME: ${{ vars.LAMBDA_NAME }}
+        run: |
+          set -euo pipefail
+          aws lambda update-function-code \
+            --function-name "$LAMBDA_NAME" \
+            --zip-file fileb://backend/function.zip \
+            --publish \
+            --no-cli-pager \
+            --query "{Version:Version,LastModified:LastModified,CodeSize:CodeSize}"
+
+          # update-function-code returns before the new code is live.
+          aws lambda wait function-updated-v2 --function-name "$LAMBDA_NAME"
+          echo "Code updated and active."
+
+      - name: Update ALLOWED_ORIGIN
+        if: inputs.allowed_origin != ''
+        env:
+          LAMBDA_NAME: ${{ vars.LAMBDA_NAME }}
+          NEW_ORIGIN: ${{ inputs.allowed_origin }}
+        run: |
+          set -euo pipefail
+          # update-function-configuration REPLACES the whole environment map, so
+          # read the current one, change one key, and write it all back.
+          python3 - <<'PY'
+          import json, os, subprocess
+
+          name = os.environ["LAMBDA_NAME"]
+          new_origin = os.environ["NEW_ORIGIN"].strip().rstrip("/")
+
+          if not new_origin.startswith("https://"):
+              raise SystemExit(
+                  f"::error::allowed_origin must start with https:// (got {new_origin!r})"
+              )
+
+          current = json.loads(subprocess.run(
+              ["aws", "lambda", "get-function-configuration",
+               "--function-name", name, "--query", "Environment.Variables",
+               "--output", "json"],
+              capture_output=True, text=True, check=True,
+          ).stdout or "{}")
+
+          current = current if isinstance(current, dict) else {}
+          current["ALLOWED_ORIGIN"] = new_origin
+
+          subprocess.run(
+              ["aws", "lambda", "update-function-configuration",
+               "--function-name", name,
+               "--environment", json.dumps({"Variables": current}),
+               "--no-cli-pager", "--output", "json",
+               "--query", "Environment.Variables.ALLOWED_ORIGIN"],
+              check=True,
+          )
+          print(f"ALLOWED_ORIGIN set to {new_origin}")
+          PY
+
+      - name: Smoke-test the deployed function
+        env:
+          LAMBDA_NAME: ${{ vars.LAMBDA_NAME }}
+        run: |
+          set -euo pipefail
+          # 1x1 PNG. A real Bedrock call, so this proves model access works too.
+          cat > payload.json <<'JSON'
+          {"image":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg=="}
+          JSON
+
+          aws lambda invoke \
+            --function-name "$LAMBDA_NAME" \
+            --cli-binary-format raw-in-base64-out \
+            --payload file://payload.json \
+            --no-cli-pager \
+            response.json > invoke-meta.json
+
+          cat invoke-meta.json
+          echo "--- response ---"
+          cat response.json
+          echo ""
+
+          python3 - <<'PY'
+          import json, pathlib, sys
+
+          raw = json.loads(pathlib.Path("response.json").read_text())
+          status = raw.get("statusCode")
+          body = json.loads(raw.get("body") or "{}")
+
+          summary = pathlib.Path(__import__("os").environ["GITHUB_STEP_SUMMARY"])
+
+          if status == 200 and body.get("captions"):
+              lines = "\n".join(f"- {c}" for c in body["captions"])
+              summary.write_text(
+                  f"### Backend deployed ✅\n\nLive smoke test returned "
+                  f"{len(body['captions'])} captions:\n\n{lines}\n"
+              )
+              print("Smoke test passed.")
+              sys.exit(0)
+
+          hint = {
+              "access_denied": "Enable Bedrock model access for Nova Lite in this region, "
+                               "and confirm the Lambda role has bedrock:InvokeModel.",
+              "model_not_found": "Nova Lite is not available in this region, or "
+                                 "BEDROCK_MODEL_ID is wrong.",
+              "throttled": "Bedrock throttled the request. Usually transient.",
+          }.get(body.get("error"), "Check CloudWatch Logs for the function.")
+
+          summary.write_text(
+              f"### Smoke test failed ❌\n\nStatus `{status}`, error "
+              f"`{body.get('error')}`\n\n{body.get('message', '')}\n\n**Hint:** {hint}\n"
+          )
+          print(f"::error title=Smoke test failed::{body.get('error')}: "
+                f"{body.get('message')} -- {hint}")
+          sys.exit(1)
+          PY

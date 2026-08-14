@@ -1,0 +1,138 @@
+name: CI
+
+# Runs on every push and PR. No AWS credentials needed: the Bedrock call is
+# mocked in the test suite.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend tests
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Match the Lambda runtimes this is supported on.
+        python-version: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r backend/requirements-dev.txt
+
+      - name: Compile check
+        run: python -m compileall -q backend/
+
+      - name: Run tests
+        run: python -m pytest backend/ -v --tb=short
+
+  frontend:
+    name: Frontend checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Syntax-check config files
+        run: |
+          node --check frontend/config.js
+          node --check frontend/config.example.js
+
+      - name: Syntax-check inline app script
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, subprocess, sys
+
+          html = pathlib.Path("frontend/index.html").read_text()
+          blocks = re.findall(
+              r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", html, re.DOTALL
+          )
+          if not blocks:
+              sys.exit("::error::No inline script block found in index.html")
+
+          pathlib.Path("/tmp/app.js").write_text(blocks[-1])
+          result = subprocess.run(["node", "--check", "/tmp/app.js"])
+          if result.returncode != 0:
+              sys.exit("::error::Inline script failed syntax check")
+          print(f"Inline script OK ({len(blocks[-1])} chars)")
+          PY
+
+      - name: Check for unresolved element references
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+
+          html = pathlib.Path("frontend/index.html").read_text()
+          defined = set(re.findall(r'id="([^"]+)"', html))
+          used = set(re.findall(r'getElementById\("([^"]+)"\)', html))
+          missing = used - defined
+          if missing:
+              sys.exit(f"::error::JS references missing element ids: {sorted(missing)}")
+
+          undefined_vars = set(re.findall(r"var\((--[a-z0-9-]+)", html)) - set(
+              re.findall(r"(--[a-z0-9-]+)\s*:", html)
+          )
+          if undefined_vars:
+              sys.exit(f"::error::Undefined CSS variables: {sorted(undefined_vars)}")
+
+          bad_hex = [
+              h for h in re.findall(r"#[0-9a-fA-F]{2,8}\b", html)
+              if (len(h) - 1) not in (3, 4, 6, 8)
+          ]
+          if bad_hex:
+              sys.exit(f"::error::Malformed hex colours: {bad_hex}")
+
+          print("index.html structure OK")
+          PY
+
+  config:
+    name: Validate config files
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Validate IAM policy JSON
+        run: |
+          for f in backend/iam-policy.json backend/trust-policy.json backend/github-oidc-trust-policy.json; do
+            python3 -c "import json,sys; json.load(open('$f')); print('$f OK')"
+          done
+
+      - name: Validate .env.example is sourceable
+        run: bash -n .env.example && echo ".env.example OK"
+
+      - name: Validate workflow YAML
+        run: |
+          python3 - <<'PY'
+          import pathlib, sys
+          try:
+              import yaml
+          except ImportError:
+              import subprocess
+              subprocess.run([sys.executable, "-m", "pip", "install", "-q", "pyyaml"], check=True)
+              import yaml
+
+          failed = False
+          for path in sorted(pathlib.Path(".github/workflows").glob("*.yml")):
+              try:
+                  yaml.safe_load(path.read_text())
+                  print(f"{path} OK")
+              except yaml.YAMLError as exc:
+                  print(f"::error file={path}::{exc}")
+                  failed = True
+          sys.exit(1 if failed else 0)
+          PY

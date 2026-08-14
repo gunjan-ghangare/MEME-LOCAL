@@ -1,0 +1,30 @@
+# Local deployment settings (may contain account-specific values)
+.env
+
+# Build artifacts from the deploy steps
+*.zip
+backend/build/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Editor / OS noise
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Test / CI artifacts
+.pytest_cache/
+.coverage
+htmlcov/
+
+# NOTE: frontend/config.js is intentionally NOT ignored.
+# It holds only the public API Gateway URL, which ships to every visitor's
+# browser anyway. Keeping a placeholder version committed means:
+#   - local development works straight after clone
+#   - the GitHub Pages workflow overwrites it at build time from the
+#     API_ENDPOINT repository variable, so the real URL need not be committed
