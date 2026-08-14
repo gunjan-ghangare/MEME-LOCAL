@@ -28,6 +28,9 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
+          # Required: the default cache glob only looks for requirements.txt or
+          # pyproject.toml at the repo root, which this project does not have.
+          cache-dependency-path: backend/requirements-dev.txt
 
       - name: Install dependencies
         run: pip install -r backend/requirements-dev.txt

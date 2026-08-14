@@ -50,6 +50,7 @@ jobs:
         with:
           python-version: "3.13"
           cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
       - run: pip install -r backend/requirements-dev.txt
       - run: python -m pytest backend/ -q
 
@@ -57,18 +58,24 @@ jobs:
     name: Update function code
     needs: test
     runs-on: ubuntu-latest
+    # Skip cleanly when AWS deployment has not been set up yet. Failing here
+    # would put a red X on a repo where nothing is actually broken -- the
+    # backend simply lives on AWS and has not been wired up.
+    if: vars.AWS_DEPLOY_ROLE_ARN != ''
     steps:
       - uses: actions/checkout@v7
 
       - name: Check required variables are present
         env:
-          ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           AWS_REGION: ${{ vars.AWS_REGION }}
           LAMBDA_NAME: ${{ vars.LAMBDA_NAME }}
         run: |
           set -euo pipefail
+          # AWS_DEPLOY_ROLE_ARN is guaranteed by the job-level `if`. These two
+          # are checked here so partial configuration fails loudly instead of
+          # erroring further in with a confusing AWS CLI message.
           missing=0
-          for name in ROLE_ARN AWS_REGION LAMBDA_NAME; do
+          for name in AWS_REGION LAMBDA_NAME; do
             if [ -z "${!name:-}" ]; then
               echo "::error title=Missing configuration::Repository variable $name is not set."
               missing=1
